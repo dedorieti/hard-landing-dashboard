@@ -7,8 +7,6 @@ from datetime import datetime, timedelta
 
 # --- Page Configuration ---
 st.set_page_config(page_title="Strategic Pivot Dashboard", layout="wide")
-st.title("⚖️ Strategic Portfolio Monitor: Economist vs. Trader")
-st.markdown("Use the **Economist View** to understand the *Risk*, and the **Trader View** to time the *Switch*.")
 
 # --- Sidebar: API Key Setup ---
 with st.sidebar:
@@ -48,23 +46,19 @@ def get_market_data(tickers, start_date):
         return pd.DataFrame()
 
 
-# --- Main Logic ---
+# --- Main Logic & Calculations ---
 start_date_lookback = datetime.today() - timedelta(days=5 * 365)  # 5 Years
 buffer_date = start_date_lookback - timedelta(days=5 * 365 * 2)
 
-# ==============================================================================
-# 🏛️ ECONOMIST DATA (Macro, Debt, Jobs)
-# ==============================================================================
-
-# 1. Yield Curve (T10Y2Y)
+# 1. ECONOMIST DATA
+# Yield Curve
 yield_curve = get_fred_data('T10Y2Y', start_date_lookback, api_key)
 curr_yield = yield_curve.iloc[-1, 0] if not yield_curve.empty else 0.0
 
-# 2. Sahm Rule (UNRATE)
+# Sahm Rule
 unrate = get_fred_data('UNRATE', buffer_date, api_key)
 if not unrate.empty:
-    unrate = unrate.resample('MS').first()
-    unrate['UNRATE'] = unrate['UNRATE'].ffill().bfill()
+    unrate = unrate.resample('MS').first().ffill()
     unrate['3M_Avg'] = unrate['UNRATE'].rolling(window=3).mean()
     unrate['12M_Low'] = unrate['3M_Avg'].rolling(window=12).min()
     unrate['Sahm_Indicator'] = unrate['3M_Avg'] - unrate['12M_Low']
@@ -74,7 +68,7 @@ else:
     curr_sahm = 0.0
     unrate_chart = pd.DataFrame()
 
-# 3. Refinancing Shock (Corp & Govt)
+# Refi Shock
 corp_yield = get_fred_data('BAMLH0A0HYM2EY', buffer_date, api_key)
 if not corp_yield.empty:
     corp_yield = corp_yield.resample('D').ffill()
@@ -85,106 +79,115 @@ else:
     curr_corp_shock = 0.0
     corp_chart = pd.DataFrame()
 
-# ==============================================================================
-# ⚡ TRADER DATA (Liquidity, Momentum, Ratios)
-# ==============================================================================
-
-# 1. Net Liquidity (Fed Assets - TGA - Reverse Repo)
-# WALCL = Fed Total Assets
-# WTREGEN = Treasury General Account
-# RRPONTSYD = Reverse Repo
+# 2. TRADER DATA
+# Net Liquidity
 fed_assets = get_fred_data('WALCL', start_date_lookback, api_key)
 tga = get_fred_data('WTREGEN', start_date_lookback, api_key)
 rrp = get_fred_data('RRPONTSYD', start_date_lookback, api_key)
 
-# Merge and Calculate Liquidity
 if not fed_assets.empty and not tga.empty and not rrp.empty:
     liq_df = pd.concat([fed_assets, tga, rrp], axis=1).ffill().dropna()
-    # Formula: Assets - TGA - RRP
     liq_df['Net_Liquidity'] = liq_df['WALCL'] - liq_df['WTREGEN'] - liq_df['RRPONTSYD']
-    # Convert to Trillions for display
     liq_df['Net_Liquidity_Tril'] = liq_df['Net_Liquidity'] / 1000000
     curr_liq = liq_df['Net_Liquidity_Tril'].iloc[-1]
-
-    # Trend (vs 3 months ago)
-    liq_3m_ago = liq_df['Net_Liquidity_Tril'].shift(90).iloc[-1]
-    liq_delta = curr_liq - liq_3m_ago
-    liq_status = "EXPANDING (BUY)" if liq_delta > 0 else "CONTRACTING (SELL)"
-    liq_color = "normal" if liq_delta > 0 else "inverse"
+    liq_delta = curr_liq - liq_df['Net_Liquidity_Tril'].shift(90).iloc[-1]
+    liq_status = "EXPANDING" if liq_delta > 0 else "CONTRACTING"
 else:
     curr_liq, liq_delta = 0.0, 0.0
     liq_status = "No Data"
     liq_df = pd.DataFrame()
 
-# 2. Market Tickers (Lumber, Gold, SPY)
-trader_tickers = ['LBS=F', 'GC=F', 'SPY']
+# Market Prices
+trader_tickers = ['LBS=F', 'GC=F', 'SPY', 'CPER']
 trader_data = get_market_data(trader_tickers, start_date_lookback)
 
 if not trader_data.empty:
-    # A. Lumber / Gold Ratio
-    # Lumber is "cyclical" (housing), Gold is "defensive" (fear).
-    # Falling ratio = Deflation/Recession signal.
-    lumber = trader_data['LBS=F'].ffill()
-    gold = trader_data['GC=F'].ffill()
-    lg_ratio = lumber / gold
+    # Copper (Economist)
+    copper = trader_data['CPER']
+    curr_copper = copper.iloc[-1]
 
+    # Lumber/Gold (Trader)
+    lg_ratio = trader_data['LBS=F'].ffill() / trader_data['GC=F'].ffill()
     curr_lg = lg_ratio.iloc[-1]
     lg_200 = lg_ratio.rolling(window=200).mean().iloc[-1]
-    lg_status = "RISK ON" if curr_lg > lg_200 else "DEFENSIVE"
 
-    # B. 10-Month Moving Average Rule (The "Switch" Signal)
-    # Resample SPY to Monthly Close
+    # 10-Month MA (Trader)
     spy_monthly = trader_data['SPY'].resample('MS').last()
     spy_10m_ma = spy_monthly.rolling(window=10).mean()
-
     curr_spy_price = spy_monthly.iloc[-1]
     curr_spy_ma = spy_10m_ma.iloc[-1]
 
-    ma_diff = ((curr_spy_price - curr_spy_ma) / curr_spy_ma) * 100
-    ma_signal = "BULLISH TREND" if curr_spy_price > curr_spy_ma else "BEARISH (SWITCH TO CASH)"
-    ma_color = "normal" if curr_spy_price > curr_spy_ma else "inverse"
+    # EXECUTIVE SUMMARY LOGIC
+    if curr_spy_price > curr_spy_ma:
+        overall_signal = "🟢 BULLISH (RISK ON)"
+        main_action = "Maintain Aggressive Portfolio"
+    else:
+        overall_signal = "🔴 BEARISH (DEFENSIVE)"
+        main_action = "Switch to Cash/Bonds"
 else:
-    curr_lg, lg_200, curr_spy_price, curr_spy_ma = 0, 0, 0, 0
-    lg_status, ma_signal = "No Data", "No Data"
-    lg_ratio, spy_monthly, spy_10m_ma = pd.Series(), pd.Series(), pd.Series()
+    curr_copper, curr_lg, lg_200, curr_spy_price, curr_spy_ma = 0, 0, 0, 0, 0
+    overall_signal, main_action = "No Data", "No Data"
+    lg_ratio, spy_monthly, spy_10m_ma, copper = pd.Series(), pd.Series(), pd.Series(), pd.Series()
 
 # ==============================================================================
 # 🖥️ DASHBOARD DISPLAY
 # ==============================================================================
 
-# Create Two Main Tabs
-view_economist, view_trader = st.tabs(["🏛️ The Economist View (Macro)", "⚡ The Trader View (Timing)"])
+# Executive Summary Header
+st.title(f"Strategic Pivot Dashboard: {overall_signal}")
+st.markdown(f"**Current Action:** {main_action}")
+st.markdown("---")
 
-# --- VIEW 1: ECONOMIST (Existing Indicators) ---
+# Main Tabs
+view_economist, view_trader = st.tabs(["🏛️ The Economist View (Macro Risk)", "⚡ The Trader View (Timing Signals)"])
+
+# --- VIEW 1: ECONOMIST (Refactored to match Trader View) ---
 with view_economist:
     st.header("Macroeconomic Health Check")
-    st.markdown("These indicators tell you if the *environment* is safe or dangerous.")
+    st.markdown("These indicators measure the underlying health of the economy. *Use these to gauge long-term risk.*")
 
-    col1, col2, col3, col4 = st.columns(4)
-    with col1:
-        st.metric("Yield Curve", f"{curr_yield:.2f}%", "Inverted = Danger",
+    # Metrics
+    c1, c2, c3, c4 = st.columns(4)
+    with c1:
+        st.metric("Yield Curve", f"{curr_yield:.2f}%", "Inverted = Warning",
                   delta_color="inverse" if curr_yield < 0 else "normal")
-    with col2:
+    with c2:
         st.metric("Sahm Rule", f"{curr_sahm:.2f}", "Threshold: 0.50", delta_color="inverse")
-    with col3:
-        st.metric("Corp Refi Shock", f"{curr_corp_shock:.2f}%", "Refinancing Pain",
+    with c3:
+        st.metric("Corp Refi Shock", f"{curr_corp_shock:.2f}%", "Refi Pain",
                   delta_color="inverse" if curr_corp_shock > 0 else "normal")
-    with col4:
-        st.metric("Copper Demand", f"Demand Proxy", "Industrial Health")
+    with c4:
+        st.metric("Copper Price", f"${curr_copper:.2f}", "Industrial Demand")
 
     st.divider()
 
-    # Economist Charts
-    c1, c2 = st.columns(2)
-    with c1:
-        st.subheader("Yield Curve History")
+    # Charts (Now with Tabs!)
+    e_tab1, e_tab2, e_tab3, e_tab4 = st.tabs(["📉 Yield Curve", "🚨 Labor (Sahm)", "💳 Debt Shock", "🏭 Real Economy"])
+
+    with e_tab1:
+        st.subheader("Yield Curve (10Y - 2Y)")
+        st.markdown(
+            "**What to watch:** The 'Un-Inversion'. Recessions typically start when this line shoots back up to 0.0 after being negative.")
         if not yield_curve.empty:
             fig = go.Figure()
-            fig.add_trace(go.Scatter(x=yield_curve.index, y=yield_curve['T10Y2Y'], fill='tozeroy'))
+            fig.add_trace(go.Scatter(x=yield_curve.index, y=yield_curve['T10Y2Y'], fill='tozeroy', name='Spread'))
             fig.add_hline(y=0, line_color="red")
             st.plotly_chart(fig, use_container_width=True)
-    with c2:
-        st.subheader("Refinancing 'Wall of Worry'")
+
+    with e_tab2:
+        st.subheader("Sahm Rule (Unemployment Momentum)")
+        st.markdown(
+            "**What to watch:** If the purple line crosses the red line (0.50), a recession is mathematically underway.")
+        if not unrate_chart.empty:
+            fig = go.Figure()
+            fig.add_trace(go.Scatter(x=unrate_chart.index, y=unrate_chart['Sahm_Indicator'], line_color='purple'))
+            fig.add_hline(y=0.50, line_color="red", line_dash="solid")
+            st.plotly_chart(fig, use_container_width=True)
+
+    with e_tab3:
+        st.subheader("Corporate Refinancing Shock")
+        st.markdown(
+            "**What to watch:** A high positive number means companies are rolling cheap debt into expensive debt. This triggers bankruptcies.")
         if not corp_chart.empty:
             fig = go.Figure()
             fig.add_trace(
@@ -192,91 +195,73 @@ with view_economist:
             fig.add_hline(y=0, line_color="grey", line_dash="dash")
             st.plotly_chart(fig, use_container_width=True)
 
-# --- VIEW 2: TRADER (New Indicators) ---
+    with e_tab4:
+        st.subheader("Dr. Copper (Industrial Demand)")
+        st.markdown("**What to watch:** Falling copper prices usually signal a global manufacturing slowdown.")
+        if not copper.empty:
+            fig = go.Figure()
+            fig.add_trace(go.Scatter(x=copper.index, y=copper, name='Copper Price'))
+            st.plotly_chart(fig, use_container_width=True)
+
+# --- VIEW 2: TRADER (Polished) ---
 with view_trader:
     st.header("Market Timing Signals")
     st.markdown("These indicators tell you when to actually *push the button* to switch portfolios.")
 
-    t_col1, t_col2, t_col3 = st.columns(3)
-
-    with t_col1:
-        st.metric("Fed Net Liquidity", f"${curr_liq:.2f} T", liq_status, delta_color=liq_color)
-        st.caption("Fuel for the Stock Market (Assets - TGA - RRP)")
-
-    with t_col2:
-        st.metric("Lumber / Gold Ratio", f"{curr_lg:.4f}", lg_status,
-                  delta_color="normal" if "RISK ON" in lg_status else "inverse")
-        st.caption("Construction vs. Safety. Falling = Deflation.")
-
-    with t_col3:
-        st.metric("10-Month Trend Rule", f"${curr_spy_price:.0f}", ma_signal, delta_color=ma_color)
-        st.caption(f"{ma_diff:.1f}% vs 10-Month Moving Avg")
+    # Metrics
+    t1, t2, t3 = st.columns(3)
+    with t1:
+        st.metric("Net Liquidity", f"${curr_liq:.2f} T", liq_status,
+                  delta_color="normal" if "EXPANDING" in liq_status else "inverse")
+    with t2:
+        st.metric("Lumber/Gold", f"{curr_lg:.4f}", "Deflation Risk",
+                  delta_color="normal" if curr_lg > lg_200 else "inverse")
+    with t3:
+        st.metric("10-Month Trend", f"${curr_spy_price:.0f}", "Switch Signal",
+                  delta_color="normal" if curr_spy_price > curr_spy_ma else "inverse")
 
     st.divider()
 
-    # Trader Charts
-    tc1, tc2, tc3 = st.tabs(["💧 Net Liquidity", "🪵 Lumber/Gold", "📈 10-Month Trend"])
+    # Charts
+    t_tab1, t_tab2, t_tab3 = st.tabs(["💧 Fed Liquidity", "🪵 Sentiment (Lumber/Gold)", "🚦 The Switch (10M MA)"])
 
-    with tc1:
-        st.subheader("Fed Net Liquidity (The Fuel)")
-        st.markdown(
-            "When this line goes UP, stocks usually rally (regardless of the economy). When DOWN, stocks struggle.")
+    with t_tab1:
+        st.subheader("Fed Net Liquidity")
+        st.markdown("**Rule:** Don't short a market with rising liquidity (Green line going up).")
         if not liq_df.empty:
             fig = go.Figure()
             fig.add_trace(
-                go.Scatter(x=liq_df.index, y=liq_df['Net_Liquidity_Tril'], line_color='green', name='Net Liquidity'))
+                go.Scatter(x=liq_df.index, y=liq_df['Net_Liquidity_Tril'], line_color='green', name='Net Liq'))
             st.plotly_chart(fig, use_container_width=True)
 
-    with tc2:
-        st.subheader("Lumber to Gold Ratio")
-        st.markdown(
-            "A leading indicator for deflation. If Lumber (Housing) crashes while Gold (Fear) rises, this line collapses.")
-        if not lg_ratio.empty:
+    with t_tab2:
+        st.subheader("Lumber / Gold Ratio")
+        st.markdown("**Rule:** If this ratio crashes, the market is expecting a deflationary bust.")
+        if not pd.Series(lg_ratio).empty:
             fig = go.Figure()
-            fig.add_trace(go.Scatter(x=lg_ratio.index, y=lg_ratio, name='Lumber/Gold'))
-            fig.add_trace(go.Scatter(x=lg_ratio.index, y=lg_ratio.rolling(window=200).mean(), name='Trend',
+            fig.add_trace(go.Scatter(x=lg_ratio.index, y=lg_ratio, name='Ratio'))
+            fig.add_trace(go.Scatter(x=lg_ratio.index, y=lg_ratio.rolling(window=200).mean(), name='200D Trend',
                                      line=dict(dash='dash')))
             st.plotly_chart(fig, use_container_width=True)
 
-    with tc3:
+    with t_tab3:
         st.subheader("The 'Switch' Signal (10-Month MA)")
-        st.markdown("The classic rule: **Stay in Stocks if Price > Line. Switch to Cash/Bonds if Price < Line.**")
+        st.markdown("**THE GOLDEN RULE:** Stay Aggressive if Price > Line. Switch to Defensive if Price < Line.")
         if not spy_monthly.empty:
             fig = go.Figure()
-            fig.add_trace(go.Scatter(x=spy_monthly.index, y=spy_monthly, name='S&P 500 (Monthly)'))
+            fig.add_trace(go.Scatter(x=spy_monthly.index, y=spy_monthly, name='S&P 500'))
             fig.add_trace(go.Scatter(x=spy_10m_ma.index, y=spy_10m_ma, name='10-Month MA', line_color='orange'))
             st.plotly_chart(fig, use_container_width=True)
 
-# ==============================================================================
-# 📘 EDUCATIONAL GUIDE
-# ==============================================================================
+# --- EDUCATIONAL FOOTER ---
 st.markdown("---")
-st.header("📘 Dashboard User Guide")
-
-with st.expander("🏛️ The Economist's Handbook (Understanding Risk)"):
+with st.expander("📘 User Guide: How to Interpret These Signals"):
     st.markdown("""
-    The Economist looks at **Lagging Indicators** to understand the "weather."
+    ### 1. The Executive Summary (Top of Page)
+    * **Green:** The primary trend is UP. You can ignore most "Macro warnings" because momentum is on your side.
+    * **Red:** The primary trend is DOWN. Even if the economy looks okay, you should be in "Capital Preservation" mode.
 
-    1.  **Yield Curve:** Predicts rain 12 months in advance. (Inverted = Storm coming).
-    2.  **Sahm Rule:** Tells you if it is raining *right now*. (0.50 = Recession started).
-    3.  **Refinancing Shock:** Tells you if the foundation of the house is rotting. (Positive = Debt is becoming unpayable).
-
-    *Use this view to decide HOW MUCH risk you want to take generally.*
-    """)
-
-with st.expander("⚡ The Trader's Playbook (Timing the Switch)"):
-    st.markdown("""
-    The Trader looks at **Leading Indicators** and **Price** to make money.
-
-    1.  **Net Liquidity (The Gas Pedal):** * Even if the economy is bad, if the Fed prints money (Liquidity UP), stocks go UP.
-        * **Rule:** Don't short a market with rising liquidity.
-
-    2.  **Lumber / Gold Ratio (The Canary):**
-        * Lumber is the most sensitive asset to interest rates. Gold is the ultimate fear asset.
-        * **Signal:** If this ratio crashes, the market is sniffing out a deflationary bust *before* the news reports it.
-
-    3.  **10-Month Moving Average (The Eject Button):**
-        * This is your final "Switch" signal.
-        * **Green:** Price is above the average. Keep your Aggressive Portfolio.
-        * **Red:** Price closes below the average. **Switch to Defensive Portfolio immediately.** * *History:* This rule triggered "Sell" before the worst crashes of 2000, 2008, and 2022.
+    ### 2. The Economist vs. The Trader
+    * **Economist (Left Tab):** Use this to understand *why* things are happening. If the Yield Curve is inverted, you know the *risk* of a crash is high, so you should be mentally prepared.
+    * **Trader (Right Tab):** Use this to decide *when* to act. Even if the Yield Curve is scary, if the **10-Month Trend** is up, you keep making money. You only sell when the price crosses the orange line.
     """)
